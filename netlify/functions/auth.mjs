@@ -1,5 +1,6 @@
 import { getStore } from "@netlify/blobs";
 import crypto from "node:crypto";
+import nodemailer from "nodemailer";
 
 const STORE_NAME = "xiaoyao-auth";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -199,12 +200,12 @@ export default async (req) => {
     if (!EMAIL_RE.test(email)) return jsonResp(400, { ok: false, error: "请输入有效的邮箱地址。" });
     const user = await store.get(getUserKey(email), { type: "json" });
     if (!user) return jsonResp(404, { ok: false, error: "该邮箱尚未注册。" });
-    const resendKey = process.env.RESEND_API_KEY || "";
-    const mailFrom = process.env.MAIL_FROM || "onboarding@resend.dev";
-    if (!resendKey) {
+    const qqUser = (process.env.QQ_MAIL_USER || ADMIN_EMAIL).trim();
+    const qqPass = (process.env.QQ_MAIL_PASS || "").trim();
+    if (!qqPass) {
       return jsonResp(503, {
         ok: false,
-        error: "暂未配置邮件发送服务（RESEND_API_KEY）。请管理员在 Netlify 环境变量中添加后再试。"
+        error: "暂未配置 QQ 邮箱授权码（QQ_MAIL_PASS）。请管理员在 Netlify 环境变量中添加后再试。"
       });
     }
     const code = String(crypto.randomInt(100000, 1000000));
@@ -215,31 +216,29 @@ export default async (req) => {
       expiresAt: Date.now() + RESET_CODE_TTL_MS
     });
     try {
-      const mailResp = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${resendKey}`
-        },
-        body: JSON.stringify({
-          from: mailFrom,
-          to: [email],
-          subject: "【逍遥工具站】重置密码验证码",
-          html: `<div style="font-family:sans-serif;line-height:1.7;">
-            <p>你好，</p>
-            <p>你正在申请重置「逍遥不是逍遥王4323的工具站」账号密码，验证码为：</p>
-            <p style="font-size:26px;font-weight:700;letter-spacing:4px;color:#38bdf8;">${code}</p>
-            <p>验证码 10 分钟内有效。如果不是本人操作，请忽略此邮件。</p>
-          </div>`
-        })
+      const transporter = nodemailer.createTransport({
+        host: "smtp.qq.com",
+        port: 465,
+        secure: true,
+        auth: {
+          user: qqUser,
+          pass: qqPass
+        }
       });
-      if (!mailResp.ok) {
-        const errText = await mailResp.text();
-        return jsonResp(502, { ok: false, error: `邮件发送失败：${errText.slice(0, 120)}` });
-      }
+      await transporter.sendMail({
+        from: `"逍遥工具站" <${qqUser}>`,
+        to: email,
+        subject: "【逍遥工具站】重置密码验证码",
+        html: `<div style="font-family:sans-serif;line-height:1.7;">
+          <p>你好，</p>
+          <p>你正在申请重置「逍遥不是逍遥王4323的工具站」账号密码，验证码为：</p>
+          <p style="font-size:26px;font-weight:700;letter-spacing:4px;color:#38bdf8;">${code}</p>
+          <p>验证码 10 分钟内有效。如果不是本人操作，请忽略此邮件。</p>
+        </div>`
+      });
       return jsonResp(200, { ok: true, message: "验证码已发送到你的邮箱，10 分钟内有效。" });
-    } catch {
-      return jsonResp(502, { ok: false, error: "邮件服务请求失败，请稍后重试。" });
+    } catch (e) {
+      return jsonResp(502, { ok: false, error: `QQ 邮箱发送失败：${String(e && e.message || e).slice(0, 120)}` });
     }
   }
 
