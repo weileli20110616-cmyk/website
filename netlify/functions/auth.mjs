@@ -31,6 +31,11 @@ function getUserKey(email) {
   return `user/${digest}`;
 }
 
+function getSettingsKey(email) {
+  const digest = crypto.createHash("sha256").update(email).digest("hex");
+  return `settings/${digest}`;
+}
+
 function getSessionKey(token) {
   const digest = crypto.createHash("sha256").update(token).digest("hex");
   return `session/${digest}`;
@@ -42,10 +47,31 @@ function extractToken(req) {
   return match ? match[1].trim() : "";
 }
 
+function sanitizeSettings(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const keysIn = src.apiKeys && typeof src.apiKeys === "object" ? src.apiKeys : {};
+  const apiKeys = {
+    deepseek: String(keysIn.deepseek || "").trim().slice(0, 512),
+    openai: String(keysIn.openai || "").trim().slice(0, 512),
+    codex: String(keysIn.codex || "").trim().slice(0, 512),
+    gemini: String(keysIn.gemini || "").trim().slice(0, 512),
+    custom: String(keysIn.custom || "").trim().slice(0, 512)
+  };
+  return {
+    apiKeys,
+    customBaseUrl: String(src.customBaseUrl || "").trim().slice(0, 512),
+    customModel: String(src.customModel || "").trim().slice(0, 128),
+    provider: String(src.provider || "deepseek").trim().slice(0, 32),
+    model: String(src.model || "deepseek-chat").trim().slice(0, 128),
+    temperature: Number.isFinite(Number(src.temperature)) ? Math.min(2, Math.max(0, Number(src.temperature))) : 0.85,
+    updatedAt: Date.now()
+  };
+}
+
 export default async (req) => {
   const store = getStore({ name: STORE_NAME, consistency: "strong" });
 
-  // GET: 验证当前登录会话
+  // GET: 验证当前登录会话（可带 ?include=settings 同时返回云端 API 配置）
   if (req.method === "GET") {
     const token = extractToken(req);
     if (!token) {
@@ -54,6 +80,11 @@ export default async (req) => {
     const session = await store.get(getSessionKey(token), { type: "json" });
     if (!session || !session.email) {
       return jsonResp(401, { ok: false, error: "登录已失效，请重新登录" });
+    }
+    const url = new URL(req.url);
+    if (url.searchParams.get("include") === "settings") {
+      const settings = await store.get(getSettingsKey(session.email), { type: "json" });
+      return jsonResp(200, { ok: true, email: session.email, settings: settings || null });
     }
     return jsonResp(200, { ok: true, email: session.email });
   }
@@ -78,6 +109,27 @@ export default async (req) => {
       await store.delete(getSessionKey(token));
     }
     return jsonResp(200, { ok: true });
+  }
+
+  // 读取云端 API Key 与模型设置
+  if (action === "get_settings") {
+    const token = extractToken(req);
+    if (!token) return jsonResp(401, { ok: false, error: "请先登录" });
+    const session = await store.get(getSessionKey(token), { type: "json" });
+    if (!session || !session.email) return jsonResp(401, { ok: false, error: "登录已失效，请重新登录" });
+    const settings = await store.get(getSettingsKey(session.email), { type: "json" });
+    return jsonResp(200, { ok: true, settings: settings || null });
+  }
+
+  // 保存云端 API Key 与模型设置（按账号隔离）
+  if (action === "save_settings") {
+    const token = extractToken(req);
+    if (!token) return jsonResp(401, { ok: false, error: "请先登录" });
+    const session = await store.get(getSessionKey(token), { type: "json" });
+    if (!session || !session.email) return jsonResp(401, { ok: false, error: "登录已失效，请重新登录" });
+    const clean = sanitizeSettings(body.settings);
+    await store.setJSON(getSettingsKey(session.email), clean);
+    return jsonResp(200, { ok: true, settings: clean });
   }
 
   const email = String(body.email || "").trim().toLowerCase();
@@ -116,7 +168,7 @@ export default async (req) => {
       createdAt: Date.now()
     });
 
-    return jsonResp(201, { ok: true, email, token });
+    return jsonResp(201, { ok: true, email, token, settings: null });
   }
 
   if (action === "login") {
@@ -140,7 +192,8 @@ export default async (req) => {
       createdAt: Date.now()
     });
 
-    return jsonResp(200, { ok: true, email: user.email, token });
+    const settings = await store.get(getSettingsKey(user.email), { type: "json" });
+    return jsonResp(200, { ok: true, email: user.email, token, settings: settings || null });
   }
 
   return jsonResp(400, { ok: false, error: "未知操作" });
